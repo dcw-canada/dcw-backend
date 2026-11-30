@@ -5,6 +5,7 @@ const fs = require("fs");
 require("dotenv").config();
 const multipart = require("@fastify/multipart");
 const { v2: cloudinary } = require("cloudinary");
+const crypto = require("crypto");
 
 const Service = require("./models/Service");
 const Inquiry = require("./models/Inquiry");
@@ -13,6 +14,7 @@ const Partner = require("./models/Partner");
 const RateSheet = require("./models/RateSheet");
 const Booking = require("./models/Booking"); // NEW
 const Blog = require("./models/Blog");
+const Admin = require("./models/Admin");
 const { seedBlogsIfEmpty } = require("./seedBlogs");
 const { parseRateSheet } = require("./lib/parseRateSheet");
 
@@ -76,13 +78,11 @@ fastify.post("/api/contact", async (request, reply) => {
       userAgent: request.headers["user-agent"] || "",
     });
     await newInquiry.save();
-    return reply
-      .code(201)
-      .send({
-        success: true,
-        message: "Inquiry received",
-        inquiryId: newInquiry._id,
-      });
+    return reply.code(201).send({
+      success: true,
+      message: "Inquiry received",
+      inquiryId: newInquiry._id,
+    });
   } catch (err) {
     return reply.code(400).send({ success: false, error: err.message });
   }
@@ -164,13 +164,11 @@ fastify.post("/api/quotes", async (request, reply) => {
   try {
     const newQuote = new Quote(request.body);
     await newQuote.save();
-    return reply
-      .code(201)
-      .send({
-        success: true,
-        message: "Quote request received",
-        quote: newQuote,
-      });
+    return reply.code(201).send({
+      success: true,
+      message: "Quote request received",
+      quote: newQuote,
+    });
   } catch (err) {
     return reply.code(400).send({ success: false, error: err.message });
   }
@@ -206,13 +204,11 @@ fastify.post("/api/partners", async (request, reply) => {
   try {
     const newPartner = new Partner(request.body);
     await newPartner.save();
-    return reply
-      .code(201)
-      .send({
-        success: true,
-        message: "Partner application received",
-        partner: newPartner,
-      });
+    return reply.code(201).send({
+      success: true,
+      message: "Partner application received",
+      partner: newPartner,
+    });
   } catch (err) {
     return reply.code(400).send({ success: false, error: err.message });
   }
@@ -257,12 +253,10 @@ fastify.post("/api/rates/upload", async (request, reply) => {
       /\.(xlsx|xls)$/i.test(data.filename || "") ||
       /spreadsheetml|ms-excel/i.test(data.mimetype || "");
     if (!isExcel)
-      return reply
-        .code(400)
-        .send({
-          success: false,
-          error: "Only .xlsx / .xls files are accepted",
-        });
+      return reply.code(400).send({
+        success: false,
+        error: "Only .xlsx / .xls files are accepted",
+      });
 
     const buffer = await data.toBuffer();
     const parsed = parseRateSheet(buffer);
@@ -440,6 +434,148 @@ fastify.delete("/api/bookings/:id", async (request, reply) => {
   await Booking.findByIdAndDelete(request.params.id);
   return { success: true };
 });
+// ============================================================
+// --- ADMIN CREDENTIALS ---
+// ============================================================
+
+// Simple SHA-256 hash (swap for bcrypt if you prefer stronger hashing)
+const hashPassword = (pw) =>
+  crypto.createHash("sha256").update(String(pw)).digest("hex");
+
+// GET current admin (username only — never expose the hash)
+fastify.get("/api/admin/credentials", async (request, reply) => {
+  try {
+    const admin = await Admin.findOne().sort({ createdAt: 1 });
+    if (!admin) {
+      return reply.send({
+        success: true,
+        username: "admin",
+        initialized: false,
+      });
+    }
+    return reply.send({
+      success: true,
+      username: admin.username,
+      initialized: true,
+      updatedAt: admin.updatedAt,
+    });
+  } catch (err) {
+    return reply.code(500).send({ success: false, error: err.message });
+  }
+});
+
+// PUT update credentials
+fastify.put("/api/admin/credentials", async (request, reply) => {
+  try {
+    const { currentPassword, newUsername, newPassword } = request.body || {};
+
+    if (!currentPassword) {
+      return reply
+        .code(400)
+        .send({ success: false, error: "Current password is required." });
+    }
+    if (!newUsername && !newPassword) {
+      return reply.code(400).send({
+        success: false,
+        error: "Provide a new username or new password.",
+      });
+    }
+    if (newPassword && String(newPassword).length < 6) {
+      return reply
+        .code(400)
+        .send({
+          success: false,
+          error: "Password must be at least 6 characters.",
+        });
+    }
+
+    let admin = await Admin.findOne().sort({ createdAt: 1 });
+
+    // First-time bootstrap: if no admin exists, accept "admin"/"admin123" as
+    // the default current password and create the record.
+    if (!admin) {
+      const bootstrapOk =
+        currentPassword === "admin123" ||
+        currentPassword === process.env.ADMIN_PASSWORD;
+      if (!bootstrapOk) {
+        return reply
+          .code(401)
+          .send({ success: false, error: "Invalid current password." });
+      }
+      admin = new Admin({
+        username: newUsername || process.env.ADMIN_USERNAME || "admin",
+        passwordHash: hashPassword(newPassword || "admin123"),
+      });
+      await admin.save();
+      return reply.send({
+        success: true,
+        message: "Admin credentials created.",
+        username: admin.username,
+      });
+    }
+
+    // Verify current password
+    if (hashPassword(currentPassword) !== admin.passwordHash) {
+      return reply
+        .code(401)
+        .send({ success: false, error: "Current password is incorrect." });
+    }
+
+    if (newUsername) admin.username = String(newUsername).trim();
+    if (newPassword) admin.passwordHash = hashPassword(newPassword);
+
+    await admin.save();
+
+    return reply.send({
+      success: true,
+      message: "Credentials updated successfully.",
+      username: admin.username,
+    });
+  } catch (err) {
+    return reply.code(500).send({ success: false, error: err.message });
+  }
+});
+
+// POST verify credentials (used by login page if you wire it later)
+fastify.post("/api/admin/verify", async (request, reply) => {
+  try {
+    const { username, password } = request.body || {};
+    if (!username || !password) {
+      return reply
+        .code(400)
+        .send({ success: false, error: "Username and password required." });
+    }
+
+    let admin = await Admin.findOne().sort({ createdAt: 1 });
+
+    // Bootstrap fallback: no admin yet → allow env/default credentials
+    if (!admin) {
+      const defaultUser = process.env.ADMIN_USERNAME || "admin";
+      const defaultPass = process.env.ADMIN_PASSWORD || "admin123";
+      if (username === defaultUser && password === defaultPass) {
+        return reply.send({ success: true, username });
+      }
+      return reply
+        .code(401)
+        .send({ success: false, error: "Invalid credentials." });
+    }
+
+    if (admin.username !== username) {
+      return reply
+        .code(401)
+        .send({ success: false, error: "Invalid credentials." });
+    }
+    if (hashPassword(password) !== admin.passwordHash) {
+      return reply
+        .code(401)
+        .send({ success: false, error: "Invalid credentials." });
+    }
+
+    return reply.send({ success: true, username: admin.username });
+  } catch (err) {
+    return reply.code(500).send({ success: false, error: err.message });
+  }
+});
 
 // ============================================================
 // --- BLOGS & ARTICLES ---
@@ -460,7 +596,9 @@ const getBlogBySlugHandler = async (request, reply) => {
   try {
     const blog = await Blog.findOne({ slug: request.params.slug });
     if (!blog) {
-      return reply.code(404).send({ success: false, message: "Blog not found" });
+      return reply
+        .code(404)
+        .send({ success: false, message: "Blog not found" });
     }
     return reply.send({ success: true, data: blog });
   } catch (err) {
@@ -481,7 +619,9 @@ const getAdminBlogByIdHandler = async (request, reply) => {
   try {
     const blog = await Blog.findById(request.params.id);
     if (!blog) {
-      return reply.code(404).send({ success: false, message: "Blog not found" });
+      return reply
+        .code(404)
+        .send({ success: false, message: "Blog not found" });
     }
     return reply.send({ success: true, data: blog });
   } catch (err) {
@@ -500,7 +640,13 @@ const createBlogHandler = async (request, reply) => {
     }
     const blog = new Blog(blogData);
     await blog.save();
-    return reply.code(201).send({ success: true, data: blog, message: "Blog created successfully" });
+    return reply
+      .code(201)
+      .send({
+        success: true,
+        data: blog,
+        message: "Blog created successfully",
+      });
   } catch (err) {
     return reply.code(500).send({ success: false, message: err.message });
   }
@@ -518,12 +664,18 @@ const updateBlogHandler = async (request, reply) => {
     const blog = await Blog.findByIdAndUpdate(
       request.params.id,
       { ...blogData, updatedAt: new Date() },
-      { new: true, runValidators: true }
+      { new: true, runValidators: true },
     );
     if (!blog) {
-      return reply.code(404).send({ success: false, message: "Blog not found" });
+      return reply
+        .code(404)
+        .send({ success: false, message: "Blog not found" });
     }
-    return reply.send({ success: true, data: blog, message: "Blog updated successfully" });
+    return reply.send({
+      success: true,
+      data: blog,
+      message: "Blog updated successfully",
+    });
   } catch (err) {
     return reply.code(500).send({ success: false, message: err.message });
   }
@@ -533,7 +685,9 @@ const deleteBlogHandler = async (request, reply) => {
   try {
     const blog = await Blog.findByIdAndDelete(request.params.id);
     if (!blog) {
-      return reply.code(404).send({ success: false, message: "Blog not found" });
+      return reply
+        .code(404)
+        .send({ success: false, message: "Blog not found" });
     }
     return reply.send({ success: true, message: "Blog deleted successfully" });
   } catch (err) {
@@ -545,7 +699,9 @@ const uploadImageHandler = async (request, reply) => {
   try {
     const data = await request.file();
     if (!data) {
-      return reply.code(400).send({ success: false, message: "No file uploaded" });
+      return reply
+        .code(400)
+        .send({ success: false, message: "No file uploaded" });
     }
 
     const chunks = [];
@@ -569,7 +725,7 @@ const uploadImageHandler = async (request, reply) => {
               (error, result) => {
                 if (error) reject(error);
                 else resolve(result);
-              }
+              },
             )
             .end(buffer);
         });
@@ -582,7 +738,10 @@ const uploadImageHandler = async (request, reply) => {
           });
         }
       } catch (cloudErr) {
-        fastify.log.warn("Cloudinary upload failed, falling back to local storage: " + cloudErr.message);
+        fastify.log.warn(
+          "Cloudinary upload failed, falling back to local storage: " +
+            cloudErr.message,
+        );
       }
     }
 
@@ -593,7 +752,8 @@ const uploadImageHandler = async (request, reply) => {
     await fs.promises.writeFile(filePath, buffer);
 
     const protocol = request.protocol || "http";
-    const host = request.headers.host || `localhost:${process.env.PORT || 5000}`;
+    const host =
+      request.headers.host || `localhost:${process.env.PORT || 5000}`;
     const fileUrl = `${protocol}://${host}/uploads/${filename}`;
 
     return reply.send({
