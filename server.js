@@ -38,13 +38,30 @@ fastify.register(require("@fastify/static"), {
   prefix: "/uploads/",
 });
 
+
 // --- CORS CONFIGURATION ---
+// 1. Split by comma and trim any accidental spaces
 const allowedOrigins = process.env.CORS_ORIGINS
-  ? process.env.CORS_ORIGINS.split(",")
+  ? process.env.CORS_ORIGINS.split(",").map((origin) => origin.trim())
   : ["http://localhost:3000"];
 
 fastify.register(require("@fastify/cors"), {
-  origin: allowedOrigins,
+  // 2. Use a function to dynamically allow origins
+  origin: (origin, cb) => {
+    // Allow requests with no origin (like mobile apps, curl, Postman)
+    if (!origin) {
+      cb(null, true);
+      return;
+    }
+    
+    // Check if the origin is in our allowed list
+    if (allowedOrigins.includes(origin)) {
+      cb(null, true);
+    } else {
+      fastify.log.warn(`Blocked by CORS: ${origin}`);
+      cb(new Error("Not allowed by CORS"), false);
+    }
+  },
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   credentials: true,
 });
