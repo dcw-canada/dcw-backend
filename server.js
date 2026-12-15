@@ -327,12 +327,14 @@ const ZONE_A_STATES = [
   "GJ",
   "BOM",
   "UP",
+  "DL",
   "PUNJAB",
   "HARYANA",
   "RAJASTHAN",
   "GUJARAT",
   "MAHARASHTRA",
   "UTTAR PRADESH",
+  "DELHI",
 ];
 
 fastify.post("/api/rates/calculate", async (request, reply) => {
